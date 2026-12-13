@@ -507,13 +507,14 @@ def create_app(store: Store, auth: Auth, client_factory: ClientFactory = DTMClie
                                   "change the connection in Settings.")
         client = client_for(connection_id=conn["id"])
         try:
-            cas = await client.issuing_cas()
+            cas = evergreen.usable_cas(await client.issuing_cas(), use_case)
             profile_status = await client.shared_profile_status() if profile_mode == "shared" else {}
         except DTMError as exc:
             return render(request, "error.html", 502, message=f"Could not load data from DTM: {exc}")
         finally:
             await client.aclose()
         return render(request, "run_new.html", nav="runs", use_case=evergreen.CATALOG[use_case], use_case_id=use_case, cas=cas,
+                      key_labels=evergreen.KEY_LABELS,
                       profile_status=profile_status, profile_mode=profile_mode, connection=_public(conn),
                       default_connection=_public(conn), several=len(store.connections()) > 1,
                       max_batch=evergreen.MAX_BATCH, max_passcode_batch=enrollment.MAX_PASSCODE_BATCH,
@@ -523,6 +524,7 @@ def create_app(store: Store, auth: Auth, client_factory: ClientFactory = DTMClie
     @app.post("/runs")
     async def create_run(request: Request, run_id: str = Form(""), variant: str = Form("api"),
                          mode: str = Form(...), count: int = Form(10), ca_id: str = Form(...),
+                         root_ca: str | None = Form(None),
                          approval: bool = Form(False),
                          use_case: str = Form("uc01"), connection_id: str = Form(""),
                          protocol: str = Form(""), auth_method: str = Form(""), key_location: str = Form(""),
@@ -564,7 +566,7 @@ def create_app(store: Store, auth: Auth, client_factory: ClientFactory = DTMClie
             raise HTTPException(400, "Only one.digicert.com (US) and one.nl.digicert.com (NL) are supported.")
         client = client_for(connection_id=conn["id"])
         try:
-            cas = {c["id"]: c for c in await client.issuing_cas()}
+            cas = {c["id"]: c for c in evergreen.usable_cas(await client.issuing_cas(), use_case)}
         except DTMError as exc:
             raise HTTPException(502, f"Could not load data from DTM: {exc}") from exc
         finally:
@@ -584,6 +586,8 @@ def create_app(store: Store, auth: Auth, client_factory: ClientFactory = DTMClie
             error = f"Number of devices: 1–{enrollment.MAX_PASSCODE_BATCH} (one passcode each)."
         elif ca_id not in cas or cas[ca_id]["key_type"] not in evergreen.KEY_TYPES:
             error = "Select an issuing CA of this account."
+        elif root_ca is not None and cas[ca_id].get("root", "") != root_ca:  # the form offers only the root's own
+            error = "The issuing CA does not belong to the selected root CA."
         elif protocol == "scep" and cas[ca_id]["key_type"] != "rsa":
             error = "SCEP needs an RSA issuing CA (with 'Allow CA to decrypt and sign SCEP packets')."
         if error:
@@ -605,11 +609,16 @@ def create_app(store: Store, auth: Auth, client_factory: ClientFactory = DTMClie
             params |= {"variant": "api", "approval": False, "protocol": protocol, "auth": auth_method,
                        "field": field, "identity": identity}
         if use_case == "uc08":  # TrustEdge: EST bootstrap, the agent fetches the operational certificate
-            if count > trustedge.MAX_DEVICES or cas[ca_id]["key_type"] != "ecdsa" or not await minions.available():
-                raise HTTPException(400, f"TrustEdge managed devices: an ECDSA issuing CA, the IoT "
+            if count > trustedge.MAX_DEVICES or evergreen.KEY_TYPES[cas[ca_id]["key_type"]] not in evergreen.TRUSTEDGE_KEYS or not await minions.available():
+                raise HTTPException(400, f"TrustEdge managed devices: an ECDSA or ML-DSA issuing CA, the IoT "
                                          f"minion runtime and 1–{trustedge.MAX_DEVICES} devices.")
             params |= {"variant": "api", "approval": False, "protocol": "trustedge", "auth": "passcode",
                        "pause": pause}
+            if cas[ca_id]["key_type"] == "mldsa":  # DTM's mTLS endpoints take no ML-DSA client certificate
+                boot = next((c for c in cas.values() if c["key_type"] == "ecdsa"), None)
+                if boot is None:
+                    raise HTTPException(400, "TrustEdge with ML-DSA needs an ECDSA issuing CA for the bootstrap certificate.")
+                params |= {"boot_ca_id": boot["id"], "boot_ca_name": boot["name"]}
         if use_case == "uc07":  # the device-ID certificate authenticates; the field protocol also renews
             params |= {"protocol": protocol, "auth": "certificate", "field": protocol, "pause": pause}
         # A reused run ID must not inherit files of a deleted run (e.g. an old batch.zip).

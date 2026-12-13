@@ -830,8 +830,7 @@ def enroll_steps(protocol: str, auth: str, cn: str, key_type: str, group: bool =
     Each step: purpose, method, path (for the label), command {bash, powershell}, phase, kind
     ("keygen" | "call" | "convert" | "setup").
     group (UC-6): into the device group GROUP_ID, for the device DEVICE_ID (REST) / named like the CN."""
-    rsa = key_type.upper().startswith("RSA")
-    new_key = "rsa:2048" if rsa else "ec -pkeyopt ec_paramgen_curve:P-256"
+    new_key = certs.openssl_newkey(key_type)
     req = f'openssl req -new -newkey {new_key} -nodes -keyout device.key -subj "/CN={cn}"'
     clientauth = auth == "certificate" and protocol != "cmpv2"
     host_b, host_p = ("clientauth.${DTM_HOST}", "clientauth.$env:DTM_HOST") if clientauth else ("${DTM_HOST}", "$env:DTM_HOST")
@@ -908,8 +907,7 @@ def enroll_steps(protocol: str, auth: str, cn: str, key_type: str, group: bool =
              "openssl x509 -in device.crt -noout -subject -serial -enddate",
              "openssl x509 -in device.crt -noout -subject -serial -enddate")
     else:
-        genkey = ("openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out device.key" if rsa else
-                  "openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out device.key")
+        genkey = f"openssl genpkey {certs.openssl_genpkey(key_type)} -out device.key"
         creds = ("-ref ${PASSCODE_REF} -secret env:PASSCODE" if auth == "passcode"
                  else "-cert factory.crt -key factory.key -extracerts factory.crt -trusted ca-chain.pem")
         ps_creds = ("-ref $env:PASSCODE_REF -secret env:PASSCODE" if auth == "passcode"
@@ -941,7 +939,7 @@ def renew_steps(protocol: str, cn: str, key_type: str, group: bool = False) -> l
     switches to the new key and certificate."""
     if protocol == "cmpv2":
         return _renew_steps_cmp(key_type, group)
-    new_key = "rsa:2048" if key_type.upper().startswith("RSA") else "ec -pkeyopt ec_paramgen_curve:P-256"
+    new_key = certs.openssl_newkey(key_type)
     req = (f'openssl req -new -newkey {new_key} -nodes -keyout device-new.key -subj "/CN={cn}" '
            "-outform DER -out renew.der")
     path_b = est_path("${POLICY_ID}", "${GROUP_ID}" if group else None, "simplereenroll")
@@ -980,9 +978,7 @@ def renew_steps(protocol: str, cn: str, key_type: str, group: bool = False) -> l
 
 
 def _renew_steps_cmp(key_type: str, group: bool = False) -> list[dict]:
-    genkey = ("openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out device-new.key"
-              if key_type.upper().startswith("RSA") else
-              "openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out device-new.key")
+    genkey = f"openssl genpkey {certs.openssl_genpkey(key_type)} -out device-new.key"
     lines = [f"-server https://{{host}}{cmp_path('{cmp}', '{group}' if group else None)}", "-tls_used -tls_trusted {bundle}",
              "-cert device.crt -key device.key -extracerts device.crt -trusted ca-chain.pem",
              "-newkey device-new.key -implicit_confirm -certout device-new.crt"]

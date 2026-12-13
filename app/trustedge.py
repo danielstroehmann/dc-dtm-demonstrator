@@ -14,7 +14,7 @@ import secrets
 import time
 from pathlib import Path
 
-from . import dtm, enrollment, firmware, minions
+from . import dtm, enrollment, evergreen, firmware, minions
 from .apicalls import ApiCalls
 from .devices import DEVICE_DESCRIPTION, DeviceError, commit, device_action, device_dir, device_of, identity
 from .dtm import DTMClient, DTMError
@@ -32,6 +32,11 @@ async def run(store: Store, client: DTMClient, run_id: str, run_dir: Path) -> No
     log = lambda msg, level="step": store.add_event(run_id, msg, level)  # noqa: E731
     api = ApiCalls()
     variables = {"DTM_HOST": p["dtm_host"], "DTM_ACCOUNT_ID": p["account_id"], "ICA_ID": p["ca_id"]}
+    # The bootstrap certificate authenticates the device on DTM's mTLS endpoints, which accept only RSA/ECDSA client
+    # certificates – with an ML-DSA chain the bootstrap comes from an ECDSA ICA, the operational certificate is ML-DSA
+    boot_ca = p.get("boot_ca_id", p["ca_id"])
+    if boot_ca != p["ca_id"]:
+        variables["BOOT_ICA_ID"] = boot_ca
     result: dict = {"api_calls": api.calls, "api_variables": variables}
     store.update_run(run_id, status="running")
     base = prefix(run_id, p["use_case"])
@@ -52,9 +57,10 @@ async def run(store: Store, client: DTMClient, run_id: str, run_dir: Path) -> No
         boot = await _policy(client, api, store, run_id, f"{base}-boot-policy", "BOOT_POLICY_ID",
                              "Create the bootstrap policy (EST + passcode, only for devices of the group)",
                              dtm.enrollment_policy_body(name="{n}", division_id=division_id, profile_id=profile_id,
-                                                        ica_id=p["ca_id"], key_type="P_256",
+                                                        ica_id=boot_ca, key_type="P_256",
                                                         auth_policy_id=auth_policy_id, protocol="est",
-                                                        device_group=True), variables, log)
+                                                        device_group=True), variables, log,
+                             ica_var="BOOT_ICA_ID" if boot_ca != p["ca_id"] else "ICA_ID")
         # Operational: short-lived, the TrustEdge agent applies it over MQTT
         profile_id = await use_profile(client, api, store, run_id, p["use_case"], dtm.PROFILE_RENEWAL, variables, log,
                                        part="op")
@@ -62,7 +68,9 @@ async def run(store: Store, client: DTMClient, run_id: str, run_dir: Path) -> No
                                     "Create the operational policy (TrustEdge agent, CN = device name)",
                                     dtm.trustedge_policy_body(name="{n}", division_id=division_id,
                                                               profile_id=profile_id, ica_id=p["ca_id"],
-                                                              auth_policy_id=auth_policy_id), variables, log)
+                                                              auth_policy_id=auth_policy_id, key_type=p["key_type"],
+                                                              key_algorithm=evergreen.TRUSTEDGE_KEYS[p["key_type"]]),
+                                    variables, log)
         group_name = f"{base}-group"
         log(f"Creating device group {group_name} – bootstrap (serial number) and operational (device name)")
         body = dtm.trustedge_group_body(group_name, division_id, p["account_id"], boot, operational, auth_policy_id)
@@ -116,12 +124,12 @@ async def run(store: Store, client: DTMClient, run_id: str, run_dir: Path) -> No
 
 
 async def _policy(client: DTMClient, api: ApiCalls, store: Store, run_id: str, name: str, var: str, purpose: str,
-                  body: dict, variables: dict, log) -> str:
+                  body: dict, variables: dict, log, ica_var: str = "ICA_ID") -> str:
     log(f"Creating certificate policy {name}")
     real = {"certificate_policy": body["certificate_policy"] | {"name": name}}
     shown = {"certificate_policy": body["certificate_policy"] | {
         "name": name.replace(prefix_of(name), "{RUN_NAME}"), "division_id": "{DIVISION_ID}",
-        "certificate_profile_id": "{PROFILE_ID}", "ica_id": "{ICA_ID}", "authentication_policy_id": "{AUTH_POLICY_ID}"}}
+        "certificate_profile_id": "{PROFILE_ID}", "ica_id": f"{{{ica_var}}}", "authentication_policy_id": "{AUTH_POLICY_ID}"}}
     policy_id = await api.timed(purpose, "POST", dtm.POLICIES, client.create_device_policy(body=real),
                                 spec={"method": "POST", "path": dtm.POLICIES, "body_file": "policy.json", "json": shown},
                                 phase="setup")

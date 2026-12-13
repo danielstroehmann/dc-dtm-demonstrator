@@ -143,6 +143,22 @@ async def test_field_start_until_the_operational_certificate(store, fake, docker
     assert env["PASSCODE"] not in json.dumps(run) + events(store, "t2")
 
 
+async def test_mldsa_operational_certificate_on_an_ecdsa_bootstrap(store, fake, docker, minion, tmp_path):
+    """ML-DSA in UC-8: DTM's mTLS endpoints take no ML-DSA client certificate, so the bootstrap stays ECDSA P-256 on
+    an ECDSA ICA; the operational policy asks for ML-DSA-65 the way DTM accepts it for TrustEdge."""
+    from tests.fakedtm import MLDSA_CA_ID
+    run = await start(store, fake, "t9", tmp_path, pause=False, ca_id=MLDSA_CA_ID, key_type="MLDSA-65",
+                      boot_ca_id=ECDSA_CA_ID)
+    assert run["status"] == "completed", (run["error"], events(store, "t9"))
+    boot, op = policy(fake, "-boot-policy"), policy(fake, "-op-policy")
+    assert (boot["ica_id"], boot["key_generation_type"]) == (ECDSA_CA_ID, "P_256")
+    assert (op["ica_id"], op["key_generation_type"]) == (MLDSA_CA_ID, "MLDSA-65")
+    assert op["trust_edge_parameters"]["key_algorithm"] == ["mldsa-65"]
+    calls = [c for c in run["result"]["api_calls"] if c.get("spec", {}).get("body_file") == "policy.json"]
+    assert [c["spec"]["json"]["certificate_policy"]["ica_id"] for c in calls] == ["{BOOT_ICA_ID}", "{ICA_ID}"]
+    assert run["result"]["api_variables"]["BOOT_ICA_ID"] == ECDSA_CA_ID
+
+
 async def test_field_start_per_click_and_a_minion_that_stops(store, fake, docker, minion, tmp_path):
     await start(store, fake, "t3", tmp_path, mode="batch", count=2)
     first, second = (d["name"] for d in store.get_run("t3")["result"]["devices"])
@@ -338,10 +354,11 @@ async def test_rollback_stops_when_a_recorded_deployment_cannot_be_checked(store
 
 
 async def test_rollback_removes_the_rest_when_dtm_keeps_a_profile(monkeypatch, store, fake, docker, minion, tmp_path):
-    """Per-run profiles DTM refuses to delete (still referenced by the run's deleted policies – this fake
-    refuses that like DTM does now): everything else goes, the run stays failed with the profiles
-    recorded, so a later rollback tries them again."""
+    """Per-run profiles DTM refuses to delete (still referenced by the run's deleted policies – DTM's bug of
+    2026-11-06): everything else goes, the run stays failed with the profiles recorded, so a later rollback
+    tries them again."""
     monkeypatch.setitem(cleanup.PLATFORMS, fake.host, "per_run")  # only the per-run mode deletes profiles
+    fake.refuse_used_profiles = True
     await start(store, fake, "th", tmp_path, pause=False)
     run = await do_cleanup(store, fake, "th", tmp_path)
     assert run["cleanup_status"] == "failed"

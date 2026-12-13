@@ -328,11 +328,21 @@ def test_uc07_enroll_then_renew_per_device(configured_user, store, enroll_net):
     assert "hx-trigger" not in tile
 
 
-def test_uc08_needs_an_ecdsa_issuing_ca(configured_user, store, fake, docker):
+def test_uc08_refuses_an_rsa_issuing_ca(configured_user, store, fake, docker):
     from tests.fakedtm import RSA_CA_ID
     response = configured_user.post("/runs", data=form(ca_id=RSA_CA_ID), follow_redirects=False)
-    assert response.status_code == 400 and "ECDSA" in response.text
+    assert response.status_code == 400
+    assert "Select an issuing CA of this account." in response.text  # UC-8 never lists an RSA CA
     assert store.list_runs() == [] and fake.devices == {}
+
+
+def test_uc08_accepts_an_mldsa_issuing_ca(configured_user, store, fake, docker):
+    from tests.fakedtm import MLDSA_CA_ID
+    response = configured_user.post("/runs", data=form(ca_id=MLDSA_CA_ID, mode="single", count="1"),
+                                    follow_redirects=False)
+    assert response.status_code == 303, response.text
+    params = store.get_run("t1")["params"]
+    assert params["key_type"] == "MLDSA-65" and params["boot_ca_id"] == ECDSA_CA_ID  # mTLS takes no ML-DSA bootstrap
 
 
 async def test_launcher_healthz():

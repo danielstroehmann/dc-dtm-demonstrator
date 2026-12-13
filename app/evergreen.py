@@ -119,7 +119,18 @@ POLL_INTERVAL = 0.5
 FAILED_CONFIRM_POLLS = 30
 STORY_INTERVAL = 5.0
 # DTM key type for the policy, derived from the issuing CA's algorithm.
-KEY_TYPES = {"ecdsa": "P_256", "rsa": "RSA_2048"}
+KEY_TYPES = {"ecdsa": "P_256", "rsa": "RSA_2048", "mldsa": "MLDSA-65"}  # ML-DSA-65: NIST category 3
+KEY_LABELS = {"ecdsa": "ECDSA P-256", "rsa": "RSA 2048", "mldsa": "ML-DSA-65"}  # the leaf keys a CA issues
+# UC-8: policy key type → the TrustEdge policy's key_algorithm (verified on US: "mldsa-65" accepted, "mldsa_65" not)
+TRUSTEDGE_KEYS = {"P_256": "p_256", "MLDSA-65": "mldsa-65"}
+
+
+def usable_cas(cas: list[dict], use_case: str) -> list[dict]:
+    """The issuing CAs a use case can issue with, ordered by root then name. UC-8: only the key types the
+    TrustEdge agent and the minion are set up for (TRUSTEDGE_KEYS)."""
+    usable = [ca for ca in cas if ca["key_type"] in KEY_TYPES
+              and (use_case != "uc08" or KEY_TYPES[ca["key_type"]] in TRUSTEDGE_KEYS)]
+    return sorted(usable, key=lambda ca: (ca.get("root") or ca["name"], ca["name"]))
 
 # Shown one after another while DTM works on a batch – the wait is part of the story.
 WAIT_STORY = {
@@ -201,7 +212,7 @@ def csr_batch_command(count: int, key_type: str, mode: str = "batch") -> dict:
     """Key + CSR per device as the factory creates them; the keys stay in csrs/, only CSRs are packed."""
     if mode not in ("batch", "single"):
         raise ValueError(f"unexpected mode {mode!r}")
-    new_key = "rsa:2048" if key_type.upper().startswith("RSA") else "ec -pkeyopt ec_paramgen_curve:P-256"
+    new_key = certs.openssl_newkey(key_type)
     req = f'openssl req -new -newkey {new_key} -nodes -keyout "csrs/$cn.key" -out "csrs/$cn.csr" -subj "/CN=$cn"'
     return {"bash": ZIP_NOTE + "rm -rf csrs csrs.zip && mkdir csrs\n"
                     f'for i in $(seq 1 {count}); do cn="$(printf "%s-{mode}-%04d" "$RUN_NAME" "$i")"\n  {req}\ndone\n'
@@ -213,7 +224,7 @@ def csr_batch_command(count: int, key_type: str, mode: str = "batch") -> dict:
 
 def keygen_command(cn: str, key_type: str) -> dict:
     """Per-dialect local step: key + CSR, and the CSR as a JSON-ready variable for the request body."""
-    new_key = "rsa:2048" if key_type.upper().startswith("RSA") else "ec -pkeyopt ec_paramgen_curve:P-256"
+    new_key = certs.openssl_newkey(key_type)
     openssl = f'openssl req -new -newkey {new_key} -nodes -keyout device.key -out device.csr -subj "/CN={cn}"'
     return {
         "bash": openssl + "\nexport CSR=\"$(awk '{printf \"%s\\\\n\", $0}' device.csr)\"",
@@ -282,8 +293,8 @@ async def create_division(client: DTMClient, api: ApiCalls, store: Store, run_id
 
 async def use_profile(client: DTMClient, api: ApiCalls, store: Store, run_id: str, use_case: str,
                       spec: dtm.ProfileSpec, variables: dict, log, part: str = "") -> str:
-    """The run's certificate profile – per run on NL (the full rollback deletes it), shared on US (DTM
-    there refuses to delete a profile a deleted policy used). See dtm.PLATFORMS. part names a run's second
+    """The run's certificate profile – its own per run (the full rollback deletes it), or the shared one where
+    DTM refuses to delete a profile a deleted policy used. See dtm.PLATFORMS. part names a run's second
     profile (UC-8: -op-profile next to -profile) – DTM refuses two profiles of one name."""
     if dtm.profile_mode(client.config.host) == "shared":
         return await use_shared_profile(client, api, spec, variables, log)

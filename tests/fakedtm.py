@@ -69,6 +69,7 @@ DEPLOYMENT_PATH = f"{DTM}/release/api/v4/deployment"
 
 ECDSA_CA_ID = "ca-ecdsa-ica"
 RSA_CA_ID = "ca-rsa-ica"
+MLDSA_CA_ID = "ca-mldsa-ica"
 PROFILE_ID = "profile-client"
 
 
@@ -182,6 +183,7 @@ class FakeDTM:
         self.router = respx.Router(base_url=f"https://{host}", assert_all_called=False, assert_all_mocked=True)
         # Profiles a policy ever referenced: US refuses to delete them even after the policy is gone.
         self.profiles_referenced: set[str] = set()
+        self.refuse_used_profiles = False
         # UC-5 one-time passcodes (verified live): usage limit and registered common name are enforced
         # on enrollment; a rejected request counts as a use. False = a DTM that wrongly accepts.
         self.passcode_rules = True
@@ -198,6 +200,7 @@ class FakeDTM:
         self.cas = [
             self._ca(ECDSA_CA_ID, ca_name, "ecdsa"),
             self._ca(RSA_CA_ID, "Fake RSA ICA", "rsa"),
+            self._ca(MLDSA_CA_ID, "Fake MLDSA ICA", "MLDSA"),  # US names the post-quantum key type in capitals
             self._ca("ca-root", "Fake Root", "ecdsa", cert_type="root"),
             self._ca("ca-disabled", "Disabled ICA", "ecdsa", status="disabled"),
             self._ca("ca-other-account", "Other account ICA", "ecdsa", account=OTHER_ACCOUNT_ID),
@@ -607,13 +610,13 @@ class FakeDTM:
         return httpx.Response(204)
 
     def _delete_profile(self, request, oid):
-        """Soft delete. NL (verified live): allowed once no remaining policy uses the profile. US: refused
-        for any profile a policy ever used, even a deleted one – hence shared profiles there."""
+        """Soft delete, allowed once no remaining policy uses the profile (verified live on NL; US since
+        2026-11-21). refuse_used_profiles: DTM's earlier bug – refused for any profile a policy ever used."""
         profile = next((p for p in self.profiles if p["id"] == oid), None)
         if not profile or profile.get("account_id") != self.account_id or profile.get("status") == "DELETED":
             return _error(404, "entity_not_found")
-        in_use = (any(pol.get("certificate_profile_id") == oid for pol in self.policies.values())
-                  if self.host == NL_HOST else oid in self.profiles_referenced)
+        in_use = (oid in self.profiles_referenced if self.refuse_used_profiles
+                  else any(pol.get("certificate_profile_id") == oid for pol in self.policies.values()))
         if in_use:
             return _error(400, "Certificate profile is referenced by a certificate management policy")
         self.delete_profile(profile)

@@ -14,7 +14,7 @@ from app import evergreen
 from app.main import create_app
 from app.store import Store
 from tests.conftest import PASSWORD, make_web, wait_for
-from tests.fakedtm import ACCOUNT_ID, API_KEY, ECDSA_CA_ID, HOST, PROFILE_ID, RSA_CA_ID, FakeDTM
+from tests.fakedtm import ACCOUNT_ID, API_KEY, ECDSA_CA_ID, HOST, MLDSA_CA_ID, PROFILE_ID, RSA_CA_ID, FakeDTM
 
 SCRIPT = "<script>alert('x')</script>"
 
@@ -52,8 +52,12 @@ def test_new_run_requires_configuration(user):
 
 def test_new_run_lists_only_usable_cas(configured_user, fake):
     html = configured_user.get("/runs/new/evergreen").text
-    assert f'<option value="{ECDSA_CA_ID}">ECDSA · Fake ECDSA ICA</option>' in html  # key type first
-    assert f'<option value="{RSA_CA_ID}">RSA · Fake RSA ICA</option>' in html
+    # root first, then its intermediates – each names its root and the leaf key it issues
+    assert re.findall(r'<select id="root_ca" name="root_ca" data-filters="ca_id">(.*?)</select>', html, re.S)[0].count("<option") == 3
+    assert '<option value="Fake MLDSA Root">Fake MLDSA Root</option>' in html
+    assert f'<option value="{ECDSA_CA_ID}" data-root="Fake ECDSA Root">Fake ECDSA ICA · ECDSA P-256</option>' in html
+    assert f'<option value="{RSA_CA_ID}" data-root="Fake RSA Root">Fake RSA ICA · RSA 2048</option>' in html
+    assert f'<option value="{MLDSA_CA_ID}" data-root="Fake MLDSA Root">Fake MLDSA ICA · ML-DSA-65</option>' in html
     for hidden in ("ca-root", "ca-disabled", "ca-other-account"):
         assert f'value="{hidden}"' not in html
     assert 'name="profile_id"' not in html and PROFILE_ID not in html  # shared profiles, nothing to choose
@@ -1415,3 +1419,19 @@ def test_run_page_breadcrumb_leads_to_use_case_central(configured_user, store):
     assert re.search(r'<nav aria-label="breadcrumb"><ul><li><a href="/">Use-Case Central</a></li>'
                      r'<li aria-current="page">r1</li>\s*</ul></nav>', html)
     assert ">Runs</a></li>" not in html.split('<nav aria-label="breadcrumb">', 1)[1].split("</nav>", 1)[0]
+
+
+def test_trustedge_offers_ecdsa_and_mldsa_cas(configured_user, fake, monkeypatch):
+    """The TrustEdge minion creates P-256 or ML-DSA-65 keys – UC-8 lists those CAs, no RSA one."""
+    from app import evergreen
+    cas = [{"id": "a", "name": "A", "key_type": "ecdsa", "root": "R1"}, {"id": "m", "name": "M", "key_type": "mldsa", "root": "R2"},
+           {"id": "r", "name": "R", "key_type": "rsa", "root": "R4"}, {"id": "x", "name": "X", "key_type": "ed25519", "root": "R3"}]
+    assert [c["id"] for c in evergreen.usable_cas(cas, "uc08")] == ["a", "m"]
+    assert [c["id"] for c in evergreen.usable_cas(cas, "uc01")] == ["a", "m", "r"]  # unknown key types never
+
+
+def test_issuing_ca_must_belong_to_the_chosen_root(configured_user, store):
+    response = configured_user.post("/runs", data={"run_id": "rx", "use_case": "uc01", "mode": "single", "count": "1",
+                                                   "ca_id": ECDSA_CA_ID, "root_ca": "Fake RSA Root"})
+    assert response.status_code == 400 and "does not belong to the selected root CA" in response.text
+    assert not store.run_exists("rx")

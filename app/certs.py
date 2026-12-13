@@ -9,7 +9,7 @@ from pathlib import Path
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa, rsa
 from cryptography.hazmat.primitives.serialization import pkcs7
 from cryptography.x509.oid import NameOID
 
@@ -30,19 +30,55 @@ def encryption_keypair(common_name: str) -> tuple[bytes, bytes]:
     return cert.public_bytes(serialization.Encoding.PEM), key_pem
 
 
+# Leaf key types, as DTM's policy names them (MLDSA-44/65/87 verified live on US, 2026-12-12)
+MLDSA_KEYS = {"MLDSA-44": mldsa.MLDSA44PrivateKey, "MLDSA-65": mldsa.MLDSA65PrivateKey,
+              "MLDSA-87": mldsa.MLDSA87PrivateKey}
+
+
+def is_mldsa(key_type: str) -> bool:
+    return key_type.upper() in MLDSA_KEYS
+
+
+def is_rsa(key_type: str) -> bool:
+    return key_type.upper().startswith("RSA")
+
+
+def openssl_newkey(key_type: str) -> str:
+    """The -newkey argument of `openssl req` for this key type."""
+    if is_mldsa(key_type):
+        return "ML-DSA-" + key_type.split("-")[1]
+    return "rsa:2048" if is_rsa(key_type) else "ec -pkeyopt ec_paramgen_curve:P-256"
+
+
+def openssl_genpkey(key_type: str) -> str:
+    """The algorithm arguments of `openssl genpkey` for this key type."""
+    if is_mldsa(key_type):
+        return "-algorithm ML-DSA-" + key_type.split("-")[1]
+    return "-algorithm RSA -pkeyopt rsa_keygen_bits:2048" if is_rsa(key_type) else "-algorithm EC -pkeyopt ec_paramgen_curve:P-256"
+
+
+def signature_hash(key):
+    """ML-DSA signs the message itself – no separate hash; RSA and ECDSA with SHA-256."""
+    return None if isinstance(key, (mldsa.MLDSA44PrivateKey, mldsa.MLDSA65PrivateKey, mldsa.MLDSA87PrivateKey)) \
+        else hashes.SHA256()
+
+
 def factory_csr(common_name: str, key_type: str) -> str:
-    """CSR for a fresh key pair as the factory creates it (P_256 → ECDSA P-256, RSA_2048 → RSA 2048).
+    """CSR for a fresh key pair as the factory creates it (P_256 → ECDSA P-256, RSA_2048 → RSA 2048,
+    MLDSA-65 → ML-DSA-65).
     The private key never leaves this function – the demo has no use for it."""
     key = new_device_key(key_type)
     csr = (x509.CertificateSigningRequestBuilder()
            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)]))
-           .sign(key, hashes.SHA256()))
+           .sign(key, signature_hash(key)))
     return csr.public_bytes(serialization.Encoding.PEM).decode()
 
 
 def new_device_key(key_type: str):
-    """A device key pair as the factory creates it (P_256 → ECDSA P-256, RSA_2048 → RSA 2048)."""
-    if key_type.upper().startswith("RSA"):
+    """A device key pair as the factory creates it (P_256 → ECDSA P-256, RSA_2048 → RSA 2048, MLDSA-65 → ML-DSA-65)."""
+    if is_mldsa(key_type):
+        return MLDSA_KEYS[key_type.upper()].generate()
+    if is_rsa(key_type):
         return rsa.generate_private_key(public_exponent=65537, key_size=int(key_type.split("_")[1]))
     return ec.generate_private_key(ec.SECP256R1())
 
@@ -52,7 +88,7 @@ def device_request(common_name: str, key_type: str) -> tuple[bytes, x509.Certifi
     key = new_device_key(key_type)
     csr = (x509.CertificateSigningRequestBuilder()
            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)]))
-           .sign(key, hashes.SHA256()))
+           .sign(key, signature_hash(key)))
     key_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                 serialization.NoEncryption())
     return key_pem, csr
@@ -158,6 +194,8 @@ def certificate_info(cert: x509.Certificate) -> dict:
         key_type = f"ECDSA {public_key.curve.name}"
     elif isinstance(public_key, rsa.RSAPublicKey):
         key_type = f"RSA {public_key.key_size}"
+    elif isinstance(public_key, (mldsa.MLDSA44PublicKey, mldsa.MLDSA65PublicKey, mldsa.MLDSA87PublicKey)):
+        key_type = "ML-DSA-" + type(public_key).__name__[5:7]
     else:
         key_type = type(public_key).__name__
     return {

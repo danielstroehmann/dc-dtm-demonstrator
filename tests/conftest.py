@@ -325,8 +325,16 @@ def scep_client(tmp_path, monkeypatch, fake):
     return tool
 
 
+@pytest.fixture(autouse=True)
+def us_shared_mode(monkeypatch):
+    """Both profile modes stay covered: the suite runs US (the fake's default host) in the shared mode and NL in
+    the per-run mode – in production both platforms are per run (test_platforms_are_per_run)."""
+    from app import dtm
+    monkeypatch.setitem(dtm.PLATFORMS, "one.digicert.com", "shared")
+
+
 @pytest.fixture
 def nl_per_run(monkeypatch):
-    """NL in its per-run profile mode (supported, though both platforms share profiles for now)."""
+    """NL in its per-run profile mode (its production mode – kept explicit where a test depends on it)."""
     from app import dtm
     monkeypatch.setitem(dtm.PLATFORMS, "one.nl.digicert.com", "per_run")

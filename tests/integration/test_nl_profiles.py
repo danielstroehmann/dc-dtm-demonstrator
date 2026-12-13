@@ -187,16 +187,24 @@ async def test_us_run_uses_the_shared_profile_and_never_deletes_it(store, tmp_pa
     assert us.profile("robot-u1-uc01-profile")["status"] == "ACTIVE"
 
 
-async def test_us_refuses_to_delete_a_profile_a_deleted_policy_used(store, tmp_path):
+@pytest.mark.parametrize("refusing", [False, True])
+async def test_us_deletes_a_profile_only_deleted_policies_used(store, tmp_path, refusing):
+    """US deletes it since 2026-11-21; refusing: DTM's earlier bug, the reason for the shared mode."""
     us = FakeDTM(host=HOST)
+    us.refuse_used_profiles = refusing
     run = await test_uc01_flow.start(store, us, "u2", tmp_path)
     assert run["status"] == "completed"
     await do_cleanup(store, us, "u2", "full", tmp_path)
     assert us.policies == {}
     client = us.client()
+    profile = us.profile(dtm.PROFILE_EVERGREEN.name)
     try:
-        with pytest.raises(DTMError):  # why US needs shared profiles
-            await client.delete_profile(us.profile(dtm.PROFILE_EVERGREEN.name)["id"])
+        if refusing:
+            with pytest.raises(DTMError, match="referenced by a certificate management policy"):
+                await client.delete_profile(profile["id"])
+        else:
+            await client.delete_profile(profile["id"])
+            assert profile["status"] == "DELETED"
     finally:
         await client.aclose()
 

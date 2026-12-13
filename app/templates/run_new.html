@@ -125,10 +125,17 @@
   <section class="form-section">
     <header><h3>Certificate</h3></header>
     <div class="fields q-grid">
+      {% set roots = cas | map(attribute="root") | unique | list %}
+      <div class="field">
+        <label for="root_ca" class="field-label">Root CA</label>
+        <select id="root_ca" name="root_ca" data-filters="ca_id">
+          {% for root in roots %}<option value="{{ root }}">{{ root or "–" }}</option>{% endfor %}
+        </select>
+      </div>
       <div class="field">
         <label for="ca_id" class="field-label">Issuing CA</label>
         <select id="ca_id" name="ca_id" required>
-          {% for ca in cas %}<option value="{{ ca.id }}">{{ ca.key_type | upper }} · {{ ca.name }}</option>{% endfor %}
+          {% for ca in cas %}<option value="{{ ca.id }}" data-root="{{ ca.root }}">{{ ca.name }} · {{ key_labels[ca.key_type] }}</option>{% endfor %}
         </select>
         {% if guide %}<small class="field-help" data-when="mode=single key_location=factory protocol=scep">SCEP needs an RSA issuing CA</small>{% endif %}
       </div>

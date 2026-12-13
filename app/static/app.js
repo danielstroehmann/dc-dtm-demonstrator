@@ -360,3 +360,21 @@ document.addEventListener("DOMContentLoaded", placeOverlay);
 document.addEventListener("htmx:afterSwap", placeOverlay);
 document.addEventListener("htmx:afterSettle", placeOverlay);
 window.addEventListener("resize", placeOverlay);
+
+
+// Root CA → issuing CA: the root picks which intermediates are offered (each option names its root in data-root)
+function filterIssuing(rootSelect) {
+  const issuing = document.getElementById(rootSelect.dataset.filters);
+  if (!issuing) return;
+  let first = null;
+  for (const option of issuing.options) {
+    option.hidden = option.dataset.root !== rootSelect.value;
+    option.disabled = option.hidden;
+    if (!option.hidden && !first) first = option;
+  }
+  if (issuing.selectedOptions[0]?.hidden && first) issuing.value = first.value;
+}
+document.addEventListener("change", (event) => {
+  if (event.target.matches("select[data-filters]")) filterIssuing(event.target);
+});
+document.addEventListener("DOMContentLoaded", () => document.querySelectorAll("select[data-filters]").forEach(filterIssuing));

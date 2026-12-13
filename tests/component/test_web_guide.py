@@ -126,7 +126,7 @@ def test_guide_questions_share_one_q_grid_section(configured_user):
     certificate = [n for n in sections[1].children if n.tag == "div"][0]
     assert "q-grid" in certificate.attrs["class"].split()
     names = {n.attrs.get("name") for n in certificate.walk() if n.tag in ("input", "select")}
-    assert names == {"ca_id", "run_id"}  # the approval switch moved up into the Issuance grid
+    assert names == {"root_ca", "ca_id", "run_id"}  # the approval switch moved up into the Issuance grid
 
 
 def test_initial_state(configured_user):
@@ -136,7 +136,7 @@ def test_initial_state(configured_user):
     assert not form.visible("protocol") and not form.visible("auth_method")
     assert form.submission() | {"run_id": "x"} == {
         "use_case": "evergreen", "connection_id": form.submission()["connection_id"], "key_location": "server",
-        "mode": "batch", "count": "2", "variant": "api", "ca_id": ECDSA_CA_ID, "run_id": "x"}  # batch preselected
+        "mode": "batch", "count": "2", "variant": "api", "root_ca": "Fake ECDSA Root", "ca_id": ECDSA_CA_ID, "run_id": "x"}  # batch preselected
 
 
 def test_questions_follow_the_answers(configured_user):
@@ -181,7 +181,7 @@ def test_enrollment_path_submits_only_the_applicable_answers(configured_user, pr
     form.choose("protocol", protocol)  # API key does not apply: falls back to passcode
     data = form.submission()
     assert data["auth_method"] == "passcode"
-    assert set(data) == {"use_case", "connection_id", "key_location", "mode", "protocol", "auth_method", "ca_id",
+    assert set(data) == {"use_case", "connection_id", "key_location", "mode", "protocol", "auth_method", "root_ca", "ca_id",
                          "run_id"}  # no variant, count or approval
 
 
@@ -235,6 +235,13 @@ def test_every_path_submits_what_the_server_resolves(configured_user, store, enr
                 for option in (o for o in select.walk() if o.tag == "option"):
                     option.attrs.pop("selected", None)
                     if option.attrs.get("value") == value:
+                        option.attrs["selected"] = ""
+                        root = option.attrs["data-root"]
+                # like app.js: the root select follows – the server refuses an intermediate of another root
+                roots = next(n for n in form.inputs() if n.attrs.get("name") == "root_ca")
+                for option in (o for o in roots.walk() if o.tag == "option"):
+                    option.attrs.pop("selected", None)
+                    if option.attrs.get("value") == root:
                         option.attrs["selected"] = ""
             else:
                 form.set(name, value)

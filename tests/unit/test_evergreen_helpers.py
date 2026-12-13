@@ -44,3 +44,14 @@ def test_catalog_uses_the_field_wording():
     assert "common name is a serial number or MAC address" in texts["uc06"]
     assert "Field enrollment via EST or CMPv2" in texts["uc07"] and "Advanced license" in texts["uc08"]
     assert evergreen.USE_CASES["uc08"].platform == ""  # TrustEdge: offered on US and NL
+
+
+def test_platforms_are_per_run():
+    """Production: every run creates its own profile on both platforms and the full rollback deletes it.
+    Read from the module source – the suite pins US to the shared mode (tests/conftest.py)."""
+    import ast
+    import inspect
+    from app import dtm
+    tree = ast.parse(inspect.getsource(dtm))
+    (value,) = [n.value for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "PLATFORMS"]
+    assert ast.literal_eval(value) == {"one.nl.digicert.com": "per_run", "one.digicert.com": "per_run"}

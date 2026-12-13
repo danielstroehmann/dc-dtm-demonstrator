@@ -145,16 +145,17 @@ def device_group_body(name: str, division_id: str, account_id: str, policy_id: s
                           "device_field_mappings": [{"key": attribute, "field": "subject.common_name"}]}]}
 
 
-def trustedge_policy_body(*, name: str, division_id: str, profile_id: str, ica_id: str, auth_policy_id: str) -> dict:
+def trustedge_policy_body(*, name: str, division_id: str, profile_id: str, ica_id: str, auth_policy_id: str,
+                          key_type: str = "P_256", key_algorithm: str = "p_256") -> dict:
     """UC-8: the operational policy the TrustEdge agent applies over MQTT – it creates key and CSR, DTM sets the CN
     from the device name. Shaped like a working reference (verified on US 2026-10-27): TrustEdge + EST with an
     authentication policy."""
     body = enrollment_policy_body(name=name, division_id=division_id, profile_id=profile_id, ica_id=ica_id,
-                                  key_type="P_256", auth_policy_id=auth_policy_id, protocol="est")
+                                  key_type=key_type, auth_policy_id=auth_policy_id, protocol="est")
     policy = body["certificate_policy"]
     policy.pop("require_device_group_for_enroll")
     policy["certificate_management_methods"] = ["TRUST_EDGE", "EST"]
-    policy["trust_edge_parameters"] = {"request_format_type": "PKCS10", "key_algorithm": ["p_256"],
+    policy["trust_edge_parameters"] = {"request_format_type": "PKCS10", "key_algorithm": [key_algorithm],
                                        "cert_attributes_source": "SW", "secure_module_primary": False}
     policy["evaluation_expression_mapping"] = {"evaluation_expressions": [
         {"certificate_field": "subject.common_name", "values": [{"expression": "##device_name##"}]}]}
@@ -208,9 +209,9 @@ def device_certificate_body(policy_id: str, group_id: str, device_id: str, commo
 
 @dataclass(frozen=True)
 class ProfileSpec:
-    """The settings of a certificate profile per purpose. On US (see PLATFORMS) it is shared per
-    account – DTM there refuses to delete a profile a (deleted) policy referenced, so it is created
-    once, found by name later and never deleted; on NL each run gets its own copy with these settings."""
+    """The settings of a certificate profile per purpose. Per run (see PLATFORMS) each run gets its own copy
+    with these settings; in the shared mode – for a DTM that refuses to delete a profile a (deleted) policy
+    referenced – it is created once per account, found by name later and never deleted."""
     name: str
     unit: str  # validity.duration_unit, e.g. "years", "months"
     value: int
@@ -283,9 +284,9 @@ def shared_profile_body(base: dict, spec: ProfileSpec, account_id: str) -> dict:
 # The supported DTM platforms and how certificate profiles are handled there (author, 2026-10-25):
 # NL deletes a profile once its policy is gone – one profile per run, removed by the full rollback;
 # US still refuses that (DTM bug) – shared profiles per account until it is fixed. Other hosts are refused.
-# NL could delete a run's own profile, but DTM there now also refuses profiles its deleted policies used
-# (2026-11-06) – until that is fixed both platforms share one profile per purpose; "per_run" stays supported.
-PLATFORMS = {"one.nl.digicert.com": "shared", "one.digicert.com": "shared"}
+# Both platforms delete a profile once only deleted policies used it (US since 2026-11-21, NL again): every run
+# creates its own profile and the full rollback deletes it. "shared" (one profile per purpose) stays supported.
+PLATFORMS = {"one.nl.digicert.com": "per_run", "one.digicert.com": "per_run"}
 PLATFORM_REGIONS = {"one.digicert.com": "US", "one.nl.digicert.com": "NL"}  # labels of the host choice
 
 
@@ -419,7 +420,7 @@ class DTMClient:
         """Active intermediate CAs assigned to the account. They are used, never modified."""
         items = await self._list("/certificate-authority/api/v1/ca", items_key="items")
         return [
-            {"id": ca["id"], "name": ca["name"], "key_type": ca.get("key_type", ""),
+            {"id": ca["id"], "name": ca["name"], "key_type": str(ca.get("key_type", "")).lower(),  # US says "MLDSA"
              "root": (ca.get("issuer") or {}).get("name", "")}
             for ca in items
             if ca.get("cert_type") == "intermediate" and ca.get("status") == "active"
@@ -619,11 +620,11 @@ class DTMClient:
         return {"certificate_template": {"id": template["id"]}, "body": BASIC_CLIENT_BODY}
 
     async def run_profile_body(self, spec: ProfileSpec) -> dict:
-        """NL: the body of a profile for one run – a copy of the account's base profile."""
+        """Per run: the body of a profile for one run – a copy of the account's base profile."""
         return shared_profile_body(await self._base_profile(await self._profiles()), spec, self.config.account_id)
 
     async def create_run_profile(self, spec: ProfileSpec, body: dict) -> str:
-        """NL: creates the run's own profile; one DTM did not take the settings of is deleted again."""
+        """Per run: creates the run's own profile; one DTM did not take the settings of is deleted again."""
         data = _json(await self._request("POST", PROFILES, expect=(200, 201), json=body))
         if not _profile_matches(data, spec):
             message = (f"DTM did not accept the settings of {spec.name} ({spec.value} {spec.unit}) – the template "
@@ -636,7 +637,7 @@ class DTMClient:
         return data["id"]
 
     async def delete_profile(self, profile_id: str) -> None:
-        """Soft delete (status DELETED, the name stays reserved) – NL only, US refuses used profiles.
+        """Soft delete (status DELETED, the name stays reserved) – per-run mode only (see PLATFORMS).
         Idempotent: an already deleted profile (retry after a partial cleanup, or deleted in the portal)
         answers 400/404 but is gone from the list – only a profile still listed is an error."""
         response = await self._request("PUT", f"{PROFILES}/{profile_id}/delete", json={}, expect=(200, 204, 400, 404))
