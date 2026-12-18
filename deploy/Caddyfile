@@ -10,7 +10,11 @@
 	auto_https off
 }
 {$SITE_ADDRESSES} {
-	tls /tls/cert.pem /tls/key.pem
+	tls /tls/cert.pem /tls/key.pem {
+		# TLS 1.3 only (desktop browsers); post-quantum hybrid key exchange first, classic groups as fallback
+		protocols tls1.3
+		curves x25519mlkem768 x25519 secp256r1 secp384r1
+	}
 	encode zstd gzip
 	header -Server
 	reverse_proxy app:8000

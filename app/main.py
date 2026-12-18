@@ -51,6 +51,9 @@ HOST = re.compile(r"^[a-z0-9.-]+\.[a-z]{2,}$")
 SHOWN_EVENTS = 200
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
        "frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+# No browser feature the UI needs – none granted. No HSTS: the default certificate is self-signed and many
+# installs are reached by IP address; HSTS would lock browsers out instead of showing the certificate warning.
+PERMISSIONS = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
 
 ClientFactory = Callable[[DTMConfig, Callable[[str], None]], DTMClient]
 # Catalog of use cases offered under "New run".
@@ -196,6 +199,9 @@ def create_app(store: Store, auth: Auth, client_factory: ClientFactory = DTMClie
         response.headers["X-Content-Type-Options"] = "nosniff"
         # same-origin: browsers keep sending a real Origin on our own form posts (no-referrer → "null").
         response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        response.headers["Permissions-Policy"] = PERMISSIONS
         if not request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-store"
         return response

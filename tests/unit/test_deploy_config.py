@@ -57,12 +57,19 @@ def test_https_block_serves_the_prepared_pem_pair():
     text = CADDYFILE.read_text()
     lines = site_block(text, "{$SITE_ADDRESSES}")
     assert "reverse_proxy app:8000" in lines and "header -Server" in lines
-    assert [line for line in lines if line.startswith("tls")] == ["tls /tls/cert.pem /tls/key.pem"]
+    assert [line for line in lines if line.startswith("tls")] == ["tls /tls/cert.pem /tls/key.pem {"]
     # no ACME and no internal CA: Caddy only serves what the tls service prepared
     globals_ = re.search(r"^\{\n(.*?)^\}", text, re.M | re.S).group(1)
     assert "auto_https off" in globals_ and "default_sni {$DEFAULT_SNI}" in globals_
     code = "\n".join(line for line in text.splitlines() if not line.strip().startswith("#"))
     assert "internal" not in code and "acme" not in code.lower()
+
+
+def test_https_block_is_tls13_only_with_post_quantum_key_exchange_first():
+    lines = site_block(CADDYFILE.read_text(), "{$SITE_ADDRESSES}")
+    assert "protocols tls1.3" in lines  # a range "tls1.2 tls1.3" or a missing line would allow TLS 1.2
+    curves = next(line for line in lines if line.startswith("curves ")).split()[1:]
+    assert curves[0] == "x25519mlkem768" and set(curves) <= {"x25519mlkem768", "x25519", "secp256r1", "secp384r1"}
 
 
 def test_compose_tls_service_contract():

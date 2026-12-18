@@ -167,6 +167,9 @@ def test_security_headers(user, path):
     # same-origin: browsers keep sending the real Origin on own form POSTs (no-referrer would make it "null")
     assert headers["referrer-policy"] == "same-origin"
     assert headers["cache-control"] == "no-store"
+    assert headers["cross-origin-opener-policy"] == headers["cross-origin-resource-policy"] == "same-origin"
+    assert headers["permissions-policy"].startswith("camera=(), microphone=()")
+    assert "strict-transport-security" not in headers  # self-signed default: HSTS would lock browsers out
 
 
 def test_csp_forbids_inline_code_and_framing():
